@@ -43,6 +43,7 @@ cp "$tdir/release/z0-miner$exe" "$out/"
 cp "$root/README.md" "$out/README.md"
 cp "$root/LICENSE" "$out/LICENSE"
 cp "$root/NOTICE" "$out/NOTICE"
+if [ "$windows" = 1 ]; then cp "$root/start/mine.bat" "$out/"; else install -m 755 "$root/start/mine.sh" "$out/"; fi
 if [ "$windows" = 1 ] && [ -n "$suffix" ]; then
     nv="${NVRTC_DIR:-/mnt/c/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.2}"
     cp "$nv"/bin/x64/nvrtc64_*.dll "$nv"/bin/x64/nvrtc-builtins64_*.dll "$out/"

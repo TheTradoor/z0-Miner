@@ -31,6 +31,7 @@ Copy-Item (Join-Path $TargetDir "release\z0-miner.exe") $out
 Copy-Item (Join-Path $root "README.md") (Join-Path $out "README.md")
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $out "LICENSE")
 Copy-Item (Join-Path $root "NOTICE") (Join-Path $out "NOTICE")
+Copy-Item (Join-Path $root "start\mine.bat") $out
 if (-not $NoCuda) {
     if (-not $CudaDir) { throw "set -CudaDir or CUDA_PATH for the NVRTC files" }
     Copy-Item (Join-Path $CudaDir "bin\x64\nvrtc64_*.dll") $out
