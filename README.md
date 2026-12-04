@@ -13,8 +13,8 @@ Intel and NVIDIA cards through Vulkan, or on the CPU. Check the archive against 
 
 1. Unpack the archive.
 2. Open `mine.bat` (Windows) or `mine.sh` (Linux) in a text editor and put your z0 address
-   after `ADDRESS=`.
-3. Run it. The miner connects to the z0 pool and the pool pays that address in Z0.
+   or pool worker ID (`z0w...`) after `ADDRESS=`.
+3. Run it. The miner connects to the z0 pool and the pool pays your address in Z0.
 
 ## Requirements
 
