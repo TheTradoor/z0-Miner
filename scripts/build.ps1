@@ -6,7 +6,8 @@
 #
 # CUDA is loaded at run time, so no CUDA toolkit is needed to build. Needs Rust
 # (x86_64-pc-windows-msvc) with the MSVC build tools.
-param([switch]$NoCuda, [int]$Jobs = 0, [string]$TargetDir = "")
+# CUDA archives carry NVIDIA NVRTC from -CudaDir (default CUDA_PATH), with NVIDIA's EULA.
+param([switch]$NoCuda, [int]$Jobs = 0, [string]$TargetDir = "", [string]$CudaDir = $env:CUDA_PATH)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $features = if ($NoCuda) { "wgpu" } else { "wgpu,cuda" }
@@ -30,6 +31,12 @@ Copy-Item (Join-Path $TargetDir "release\z0-miner.exe") $out
 Copy-Item (Join-Path $root "README.md") (Join-Path $out "README.md")
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $out "LICENSE")
 Copy-Item (Join-Path $root "NOTICE") (Join-Path $out "NOTICE")
+if (-not $NoCuda) {
+    if (-not $CudaDir) { throw "set -CudaDir or CUDA_PATH for the NVRTC files" }
+    Copy-Item (Join-Path $CudaDir "bin\x64\nvrtc64_*.dll") $out
+    Copy-Item (Join-Path $CudaDir "bin\x64\nvrtc-builtins64_*.dll") $out
+    Copy-Item (Join-Path $CudaDir "EULA.txt") (Join-Path $out "NVIDIA-EULA.txt")
+}
 $zip = Join-Path $dist "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $out -DestinationPath $zip

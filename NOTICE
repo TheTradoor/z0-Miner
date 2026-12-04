@@ -10,3 +10,7 @@ The pinned certificate TLS verifier follows quantus-miner's quic-transport crate
 
 The z0 parts (nonce prefix handling, pool protocol client, command line, benchmark) are
 Copyright z0 Network, licensed under the Apache License, Version 2.0.
+
+Windows CUDA archives include NVIDIA NVRTC (nvrtc64_*.dll and nvrtc-builtins64_*.dll),
+Copyright NVIDIA Corporation, redistributed under the NVIDIA CUDA Toolkit End User License
+Agreement, included as NVIDIA-EULA.txt. It is used only by z0-miner.

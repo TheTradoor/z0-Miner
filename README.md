@@ -13,7 +13,7 @@ build for NVIDIA cards. Check the `.sha256` file next to the archive.
 
 | Card | Engine | Needs |
 |---|---|---|
-| NVIDIA | `cuda` | NVIDIA driver and NVRTC from the CUDA Toolkit 12.x or 13.x |
+| NVIDIA | `cuda` | NVIDIA driver 580 or newer. The Windows CUDA build includes NVRTC. On Linux, NVRTC from the CUDA Toolkit 12.x or 13.x |
 | NVIDIA, AMD, Intel | `wgpu` | a current driver with Vulkan (Windows or Linux) |
 | Apple | `wgpu` | macOS (Metal), build from source |
 | none | `cpu` | nothing |

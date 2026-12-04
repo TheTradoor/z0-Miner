@@ -5,7 +5,8 @@
 #   scripts/build.sh --no-cuda   CPU + wgpu          z0-miner-<version>-linux-<arch>.tar.gz
 #   scripts/build.sh --windows   x86_64-pc-windows-gnu, z0-miner-<version>-windows-x86_64[-cuda].zip
 #
-# CUDA is loaded at run time, so no CUDA toolkit is needed to build.
+# CUDA is loaded at run time, so no CUDA toolkit is needed to build. Windows CUDA archives carry
+# NVIDIA NVRTC from NVRTC_DIR (default: the CUDA 13.2 toolkit on C:), with NVIDIA's EULA.
 # Set HEAVY to a wrapper command (for example a memory-capped scope) to run cargo under it.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -42,6 +43,11 @@ cp "$tdir/release/z0-miner$exe" "$out/"
 cp "$root/README.md" "$out/README.md"
 cp "$root/LICENSE" "$out/LICENSE"
 cp "$root/NOTICE" "$out/NOTICE"
+if [ "$windows" = 1 ] && [ -n "$suffix" ]; then
+    nv="${NVRTC_DIR:-/mnt/c/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.2}"
+    cp "$nv"/bin/x64/nvrtc64_*.dll "$nv"/bin/x64/nvrtc-builtins64_*.dll "$out/"
+    cp "$nv/EULA.txt" "$out/NVIDIA-EULA.txt"
+fi
 if [ "$windows" = 1 ]; then
     archive="$name.zip"
     (cd "$root/dist" && rm -f "$archive" && python3 -c 'import shutil,sys; shutil.make_archive(sys.argv[1], "zip", ".", sys.argv[1])' "$name")
