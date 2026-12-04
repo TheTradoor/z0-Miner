@@ -55,7 +55,7 @@ Another pool:
 
 ```
 z0-miner --address <your z01 address> --pool-site https://pool.example
-z0-miner --pool host:9933 --pool-cert-sha256 <fingerprint> --token <token> --account <worker id>.<rig>
+z0-miner --pool host:7777 --pool-cert-sha256 <fingerprint> --token <token> --account <worker id>.<rig>
 ```
 
 Solo mining runs a z0 pool next to your own `z0d` and points the miner at it the same way.

@@ -16,9 +16,9 @@ use serde_json::{json, Value};
 pub const MAINNET_POOL_HOST: &str = "pool.z0.network";
 
 /// Lane ports a pool uses when its site cannot be asked (docs/unified-pool.md 1.1).
-pub const SHA256D_PORT: u16 = 3333;
-pub const SCRYPT_PORT: u16 = 3334;
-pub const QPOW_PORT: u16 = 9933;
+pub const SHA256D_PORT: u16 = 7070;
+pub const SCRYPT_PORT: u16 = 7077;
+pub const QPOW_PORT: u16 = 7777;
 
 /// Rig name used when none is given.
 pub const DEFAULT_RIG: &str = "rig1";
@@ -199,9 +199,9 @@ mod tests {
     #[test]
     fn defaults() {
         assert_eq!(Network::Main.pool_site().unwrap(), format!("https://{MAINNET_POOL_HOST}"));
-        assert_eq!(Network::Main.fallback_lane("qpow").unwrap(), "mine.z0.network:9933");
-        assert_eq!(Network::Main.fallback_lane("sha256d").unwrap(), "mine.z0.network:3333");
-        assert_eq!(Network::Dev.fallback_lane("scrypt").unwrap(), "127.0.0.1:3334");
+        assert_eq!(Network::Main.fallback_lane("qpow").unwrap(), "mine.z0.network:7777");
+        assert_eq!(Network::Main.fallback_lane("sha256d").unwrap(), "mine.z0.network:7070");
+        assert_eq!(Network::Dev.fallback_lane("scrypt").unwrap(), "127.0.0.1:7077");
         assert!(Network::Test.pool_site().is_none());
         assert_eq!("mainnet".parse::<Network>().unwrap(), Network::Main);
         assert!("x".parse::<Network>().is_err());
