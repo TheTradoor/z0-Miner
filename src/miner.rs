@@ -60,8 +60,24 @@ struct Shared {
     job: RwLock<Option<ActiveJob>>,
     /// Bumped on every new job; engines cancel when it changes.
     generation: AtomicU64,
-    /// Set when the pool connection ends: workers leave.
+    /// Set when Workers is dropped: workers leave.
     stop: AtomicBool,
+}
+
+impl Shared {
+    fn set_job(&self, job: Option<ActiveJob>) {
+        let mut active = self.job.write().unwrap();
+        // Publish the job and its generation under the same lock so a worker
+        // cannot tag an old job with the replacement's generation.
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        *active = job;
+    }
+}
+
+struct Share {
+    generation: u64,
+    job_id: u64,
+    nonce: [u8; 64],
 }
 
 /// The worker threads, one per engine handle. They outlive pool connections: GPU engines bind
@@ -70,7 +86,7 @@ struct Shared {
 /// reconnect must reuse the same threads.
 pub struct Workers {
     shared: Arc<Shared>,
-    shares: mpsc::UnboundedReceiver<(u64, [u8; 64])>,
+    shares: mpsc::UnboundedReceiver<Share>,
 }
 
 impl Workers {
@@ -86,8 +102,7 @@ impl Workers {
 
     /// No pool connection: stop searching and forget shares of the old connection's jobs.
     fn idle(&mut self) {
-        *self.shared.job.write().unwrap() = None;
-        self.shared.generation.fetch_add(1, Ordering::SeqCst);
+        self.shared.set_job(None);
         while self.shares.try_recv().is_ok() {}
     }
 }
@@ -99,7 +114,7 @@ impl Drop for Workers {
     }
 }
 
-fn worker(engine: Arc<dyn MinerEngine>, shared: Arc<Shared>, shares: mpsc::UnboundedSender<(u64, [u8; 64])>, stats: Arc<MinerStats>) {
+fn worker(engine: Arc<dyn MinerEngine>, shared: Arc<Shared>, shares: mpsc::UnboundedSender<Share>, stats: Arc<MinerStats>) {
     // Nonces per `search_range` call. The engines report their hash count only when a call
     // returns, so the range is searched in slices of about one second: the hashrate display
     // then follows the device instead of jumping between zero and a multiple.
@@ -108,8 +123,10 @@ fn worker(engine: Arc<dyn MinerEngine>, shared: Arc<Shared>, shares: mpsc::Unbou
         if shared.stop.load(Ordering::SeqCst) {
             return;
         }
-        let generation = shared.generation.load(Ordering::SeqCst);
-        let job = shared.job.read().unwrap().clone();
+        let (job, generation) = {
+            let active = shared.job.read().unwrap();
+            (active.clone(), shared.generation.load(Ordering::SeqCst))
+        };
         let Some(job) = job else {
             std::thread::sleep(Duration::from_millis(100));
             continue;
@@ -140,7 +157,7 @@ fn worker(engine: Arc<dyn MinerEngine>, shared: Arc<Shared>, shares: mpsc::Unbou
                     stats.hashes.fetch_add(bench::found_progress(start, candidate.nonce, hash_count), Ordering::Relaxed);
                     // Engines may only vary the low half; never send a nonce off the prefix.
                     if candidate.work[..32] == job.prefix {
-                        let _ = shares.send((job.job_id, candidate.work));
+                        let _ = shares.send(Share { generation, job_id: job.job_id, nonce: candidate.work });
                     }
                     if candidate.nonce >= end {
                         break;
@@ -197,8 +214,7 @@ async fn session(workers: &mut Workers, pool: SocketAddr, fingerprint: &str, tok
                 PoolMessage::Job(j) => match ActiveJob::parse(&j) {
                     Some(job) => {
                         log::debug!("job {} prefix {}", job.job_id, &j.nonce_prefix[..16]);
-                        *shared.job.write().unwrap() = Some(job);
-                        shared.generation.fetch_add(1, Ordering::SeqCst);
+                        shared.set_job(Some(job));
                     }
                     None => log::warn!("ignoring malformed job {}", j.job_id),
                 },
@@ -221,10 +237,19 @@ async fn session(workers: &mut Workers, pool: SocketAddr, fingerprint: &str, tok
                 }
                 other => anyhow::bail!("unexpected message from pool: {other:?}"),
             },
-            Some((job_id, nonce)) = share_rx.recv() => {
+            Some(share) = share_rx.recv() => {
+                // A search can finish after cancellation or after idle() drains the
+                // queue. Job IDs alone cannot distinguish jobs across reconnects.
+                if share.generation != shared.generation.load(Ordering::SeqCst) {
+                    continue;
+                }
                 stats.shares_sent.fetch_add(1, Ordering::Relaxed);
-                proto::write_message(&mut send, &PoolMessage::Share { job_id, nonce: hex::encode(nonce) }).await?;
+                proto::write_message(&mut send, &PoolMessage::Share { job_id: share.job_id, nonce: hex::encode(share.nonce) }).await?;
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "miner/tests.rs"]
+mod tests;
