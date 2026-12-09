@@ -80,7 +80,7 @@ fn job(job_id: u64, marker: u8) -> PoolMessage {
     })
 }
 
-async fn replaced_job(reconnect: bool, reuse_id: bool) {
+async fn replaced_job(reconnect: bool, replacements: Vec<PoolMessage>, forward_old: bool) {
     let (pool, fingerprint) = pool();
     let addr = pool.local_addr().unwrap();
     let (search_tx, mut searches) = mpsc::unbounded_channel();
@@ -105,46 +105,113 @@ async fn replaced_job(reconnect: bool, reuse_id: bool) {
             conn.close(0u32.into(), b"test reconnect");
             (conn, send, recv) = accept(&pool).await;
         }
-        let new_id = if reuse_id { 7 } else { 8 };
-        proto::write_message(&mut send, &job(new_id, 2)).await.unwrap();
-        // Confirm the replacement was processed before releasing the old search.
-        while shared.job.read().unwrap().as_ref().is_none_or(|j| j.pre_hash != [2; 32]) {
-            tokio::task::yield_now().await;
+        let mut new_id = 0;
+        let mut new_header = [0; 32];
+        for replacement in replacements {
+            let PoolMessage::Job(j) = &replacement else { panic!("expected a pool job") };
+            new_id = j.job_id;
+            new_header = proto::hex32(&j.pre_hash).unwrap();
+            let generation = shared.generation.load(Ordering::SeqCst);
+            proto::write_message(&mut send, &replacement).await.unwrap();
+            // Wait for each publication, including identical job announcements.
+            while shared.generation.load(Ordering::SeqCst) == generation {
+                tokio::task::yield_now().await;
+            }
         }
-        old.found();
+        let old_nonce = old.found();
         let current = searches.recv().await.unwrap();
-        assert_eq!(current.header, [2; 32]);
+        assert_eq!(current.header, new_header);
         let nonce = current.found();
-        let received = proto::read_message(&mut recv).await.unwrap();
+        let mut expected = Vec::new();
+        if forward_old {
+            expected.push(PoolMessage::Share { job_id: 7, nonce: hex::encode(old_nonce) });
+        }
+        expected.push(PoolMessage::Share { job_id: new_id, nonce: hex::encode(nonce) });
+        let mut received = Vec::new();
+        for share in &expected {
+            let actual = proto::read_message(&mut recv).await.unwrap();
+            let matches = actual == *share;
+            received.push(actual);
+            if !matches {
+                break;
+            }
+        }
         let sent = stats.shares_sent.load(Ordering::Relaxed);
         conn.close(0u32.into(), b"test complete");
-        (received, sent, new_id, nonce)
+        (received, sent, expected)
     })
     .await;
     client.abort();
     let _ = client.await;
     drop(searches);
     pool.close(0u32.into(), b"test complete");
-    let (received, sent, job_id, nonce) = result.expect("local pool test exceeded its deadline");
-    assert_eq!(
-        received,
-        PoolMessage::Share { job_id, nonce: hex::encode(nonce) },
-        "a late result from the replaced job must not reach the pool"
-    );
-    assert_eq!(sent, 1, "discarded shares must not count as sent");
+    let (received, sent, expected) = result.expect("local pool test exceeded its deadline");
+    assert_eq!(received, expected, "only shares still eligible on this connection should reach the pool");
+    assert_eq!(sent, expected.len() as u64, "only transmitted shares must count as sent");
 }
 
 #[tokio::test]
-async fn drops_late_share_after_job_replacement() {
-    replaced_job(false, false).await;
+async fn sends_late_share_after_job_replacement() {
+    replaced_job(false, vec![job(8, 2)], true).await;
 }
 
 #[tokio::test]
 async fn drops_late_share_when_pool_reuses_job_id() {
-    replaced_job(false, true).await;
+    replaced_job(false, vec![job(7, 2)], false).await;
 }
 
 #[tokio::test]
 async fn drops_late_share_after_reconnect_with_reused_job_id() {
-    replaced_job(true, true).await;
+    replaced_job(true, vec![job(7, 2)], false).await;
+}
+
+#[tokio::test]
+async fn drops_late_share_after_reconnect_with_different_job_id() {
+    replaced_job(true, vec![job(8, 2)], false).await;
+}
+
+#[tokio::test]
+async fn drops_late_share_after_reconnect_with_identical_job() {
+    replaced_job(true, vec![job(7, 1)], false).await;
+}
+
+#[tokio::test]
+async fn sends_late_share_after_identical_job_announcement() {
+    replaced_job(false, vec![job(7, 1)], true).await;
+}
+
+#[tokio::test]
+async fn sends_late_share_after_many_job_replacements() {
+    replaced_job(false, (8..136).map(|id| job(id, 2)).collect(), true).await;
+}
+
+#[tokio::test]
+async fn drops_late_share_when_older_job_id_is_reused() {
+    replaced_job(false, vec![job(8, 2), job(7, 3)], false).await;
+}
+
+#[tokio::test]
+async fn does_not_revive_share_after_job_id_is_reused_twice() {
+    replaced_job(false, vec![job(7, 2), job(7, 1)], false).await;
+}
+
+#[tokio::test]
+async fn drops_late_share_when_header_changes_with_same_prefix() {
+    let PoolMessage::Job(mut replacement) = job(7, 1) else { unreachable!() };
+    replacement.pre_hash = hex::encode([2; 32]);
+    replaced_job(false, vec![PoolMessage::Job(replacement)], false).await;
+}
+
+#[tokio::test]
+async fn drops_late_share_when_prefix_changes_with_same_header() {
+    let PoolMessage::Job(mut replacement) = job(7, 1) else { unreachable!() };
+    replacement.nonce_prefix = hex::encode([2; 32]);
+    replaced_job(false, vec![PoolMessage::Job(replacement)], false).await;
+}
+
+#[tokio::test]
+async fn drops_late_share_when_target_changes_with_same_header_and_prefix() {
+    let PoolMessage::Job(mut replacement) = job(7, 1) else { unreachable!() };
+    replacement.share_target = hex::encode([0x7f; 64]);
+    replaced_job(false, vec![PoolMessage::Job(replacement)], false).await;
 }
