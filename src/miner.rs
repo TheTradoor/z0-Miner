@@ -14,9 +14,10 @@ pub mod endpoint;
 #[path = "miner/engines.rs"]
 pub mod engines;
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
 use engine_cpu::{EngineRange, EngineStatus, JobIdCancelCheck, MinerEngine};
@@ -28,21 +29,34 @@ use tokio::sync::mpsc;
 use crate::nonce_with_prefix;
 use crate::proto::{self, PoolJob, PoolMessage};
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct ActiveJob {
     job_id: u64,
     pre_hash: [u8; 32],
     prefix: [u8; 32],
     share_target: U512,
+    connection_epoch: u64,
+    valid: AtomicBool,
 }
 
 impl ActiveJob {
-    fn parse(j: &PoolJob) -> Option<Self> {
+    fn parse(j: &PoolJob, connection_epoch: u64) -> Option<Self> {
         let share_target = U512::from_big_endian(&proto::hex64(&j.share_target)?);
         if share_target.is_zero() {
             return None;
         }
-        Some(Self { job_id: j.job_id, pre_hash: proto::hex32(&j.pre_hash)?, prefix: proto::hex32(&j.nonce_prefix)?, share_target })
+        Some(Self {
+            job_id: j.job_id,
+            pre_hash: proto::hex32(&j.pre_hash)?,
+            prefix: proto::hex32(&j.nonce_prefix)?,
+            share_target,
+            connection_epoch,
+            valid: AtomicBool::new(true),
+        })
+    }
+
+    fn same_work(&self, other: &Self) -> bool {
+        self.job_id == other.job_id && self.pre_hash == other.pre_hash && self.prefix == other.prefix && self.share_target == other.share_target
     }
 }
 
@@ -57,7 +71,7 @@ pub struct MinerStats {
 }
 
 struct Shared {
-    job: RwLock<Option<ActiveJob>>,
+    job: RwLock<Option<Arc<ActiveJob>>>,
     /// Bumped on every new job; engines cancel when it changes.
     generation: AtomicU64,
     /// Set when Workers is dropped: workers leave.
@@ -65,7 +79,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn set_job(&self, job: Option<ActiveJob>) {
+    fn set_job(&self, job: Option<Arc<ActiveJob>>) {
         let mut active = self.job.write().unwrap();
         // Publish the job and its generation under the same lock so a worker
         // cannot tag an old job with the replacement's generation.
@@ -75,8 +89,7 @@ impl Shared {
 }
 
 struct Share {
-    generation: u64,
-    job_id: u64,
+    job: Arc<ActiveJob>,
     nonce: [u8; 64],
 }
 
@@ -87,6 +100,7 @@ struct Share {
 pub struct Workers {
     shared: Arc<Shared>,
     shares: mpsc::UnboundedReceiver<Share>,
+    connection_epoch: u64,
 }
 
 impl Workers {
@@ -97,11 +111,12 @@ impl Workers {
             let (shared, tx, stats) = (shared.clone(), share_tx.clone(), stats.clone());
             std::thread::spawn(move || worker(engine, shared, tx, stats));
         }
-        Self { shared, shares }
+        Self { shared, shares, connection_epoch: 0 }
     }
 
     /// No pool connection: stop searching and forget shares of the old connection's jobs.
     fn idle(&mut self) {
+        self.connection_epoch = self.connection_epoch.wrapping_add(1);
         self.shared.set_job(None);
         while self.shares.try_recv().is_ok() {}
     }
@@ -157,7 +172,7 @@ fn worker(engine: Arc<dyn MinerEngine>, shared: Arc<Shared>, shares: mpsc::Unbou
                     stats.hashes.fetch_add(bench::found_progress(start, candidate.nonce, hash_count), Ordering::Relaxed);
                     // Engines may only vary the low half; never send a nonce off the prefix.
                     if candidate.work[..32] == job.prefix {
-                        let _ = shares.send(Share { generation, job_id: job.job_id, nonce: candidate.work });
+                        let _ = shares.send(Share { job: job.clone(), nonce: candidate.work });
                     }
                     if candidate.nonce >= end {
                         break;
@@ -208,12 +223,28 @@ async fn session(workers: &mut Workers, pool: SocketAddr, fingerprint: &str, tok
     let mut inbox = proto::spawn_reader(recv);
     let shared = workers.shared.clone();
     let share_rx = &mut workers.shares;
+    let connection_epoch = workers.connection_epoch;
+    // Track identities while workers or queued shares still refer to them. Weak
+    // entries avoid retaining every job seen during a long-lived connection.
+    let mut jobs: HashMap<u64, Weak<ActiveJob>> = HashMap::new();
     loop {
         tokio::select! {
             msg = proto::next_message(&mut inbox) => match msg? {
-                PoolMessage::Job(j) => match ActiveJob::parse(&j) {
+                PoolMessage::Job(j) => match ActiveJob::parse(&j, connection_epoch) {
                     Some(job) => {
                         log::debug!("job {} prefix {}", job.job_id, &j.nonce_prefix[..16]);
+                        let previous = jobs.get(&job.job_id).and_then(Weak::upgrade);
+                        let job = match previous {
+                            Some(previous) if previous.same_work(&job) => previous,
+                            previous => {
+                                if let Some(previous) = previous {
+                                    previous.valid.store(false, Ordering::SeqCst);
+                                }
+                                Arc::new(job)
+                            }
+                        };
+                        jobs.retain(|_, job| job.strong_count() != 0);
+                        jobs.insert(job.job_id, Arc::downgrade(&job));
                         shared.set_job(Some(job));
                     }
                     None => log::warn!("ignoring malformed job {}", j.job_id),
@@ -238,13 +269,13 @@ async fn session(workers: &mut Workers, pool: SocketAddr, fingerprint: &str, tok
                 other => anyhow::bail!("unexpected message from pool: {other:?}"),
             },
             Some(share) = share_rx.recv() => {
-                // A search can finish after cancellation or after idle() drains the
-                // queue. Job IDs alone cannot distinguish jobs across reconnects.
-                if share.generation != shared.generation.load(Ordering::SeqCst) {
+                // Older jobs on this connection can still earn credit. Discard
+                // only results from another connection or a reassigned job ID.
+                if share.job.connection_epoch != connection_epoch || !share.job.valid.load(Ordering::SeqCst) {
                     continue;
                 }
                 stats.shares_sent.fetch_add(1, Ordering::Relaxed);
-                proto::write_message(&mut send, &PoolMessage::Share { job_id: share.job_id, nonce: hex::encode(share.nonce) }).await?;
+                proto::write_message(&mut send, &PoolMessage::Share { job_id: share.job.job_id, nonce: hex::encode(share.nonce) }).await?;
             }
         }
     }
